@@ -1,0 +1,48 @@
+[
+  {
+    "title": "app-logs-*-*",
+    "timeFieldName": "@timestamp",
+    "fields": {
+      "service": {
+        "type": "keyword"
+      },
+      "correlationId": {
+        "type": "keyword"
+      },
+      "traceId": {
+        "type": "keyword"
+      },
+      "spanId": {
+        "type": "keyword"
+      },
+      "level": {
+        "type": "keyword"
+      },
+      "message": {
+        "type": "text"
+      },
+      "environment": {
+        "type": "keyword"
+      }
+    }
+  },
+  {
+    "title": "traces-*-*",
+    "timeFieldName": "@timestamp",
+    "fields": {
+      "service.name": {
+        "type": "keyword"
+      },
+      "trace.id": {
+        "type": "keyword"
+      },
+      "span.id": {
+        "type": "keyword"
+      },
+      "correlationId": {
+        "type": "keyword"
+      }
+    }
+  }
+]
+

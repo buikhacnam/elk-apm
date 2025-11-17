@@ -1,0 +1,163 @@
+version: '3.8'
+
+services:
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.11.0
+    container_name: elasticsearch
+    environment:
+      - discovery.type=single-node
+      - xpack.security.enabled=true
+      - ELASTIC_PASSWORD=${ELASTIC_PASSWORD:-changeme}
+      - "ES_JAVA_OPTS=-Xms512m -Xmx512m"
+      - bootstrap.memory_lock=true
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+    volumes:
+      - elasticsearch_data:/usr/share/elasticsearch/data
+    ports:
+      - "9200:9200"
+      - "9300:9300"
+    networks:
+      - elk-network
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f -u elastic:changeme http://localhost:9200/_cluster/health || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+
+  logstash:
+    image: docker.elastic.co/logstash/logstash:8.11.0
+    container_name: logstash
+    volumes:
+      - ./infrastructure/elk/logstash/config/logstash.conf:/usr/share/logstash/pipeline/logstash.conf:ro
+      - ./infrastructure/elk/logstash/config/logstash.yml:/usr/share/logstash/config/logstash.yml:ro
+    ports:
+      - "5044:5044"  # Beats input
+      - "5000:5000/tcp"  # TCP input
+      - "5000:5000/udp"  # UDP input
+      - "9600:9600"  # Logstash monitoring API
+    environment:
+      - "LS_JAVA_OPTS=-Xmx256m -Xms256m"
+      - ELASTICSEARCH_USERNAME=elastic
+      - ELASTICSEARCH_PASSWORD=${ELASTIC_PASSWORD:-changeme}
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+    networks:
+      - elk-network
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:9600/_node/stats || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+
+  kibana:
+    image: docker.elastic.co/kibana/kibana:8.11.0
+    container_name: kibana
+    environment:
+      - ELASTICSEARCH_HOSTS=http://elasticsearch:9200
+      - ELASTICSEARCH_USERNAME=kibana_system
+      - ELASTICSEARCH_PASSWORD=${KIBANA_SYSTEM_PASSWORD:-changeme}
+      - ELASTICSEARCH_ENCRYPTION_KEY=${ENCRYPTION_KEY:-changeme-32-char-encryption-key}
+      - xpack.security.enabled=true
+      - xpack.monitoring.ui.container.elasticsearch.enabled=true
+      - xpack.encryptedSavedObjects.encryptionKey=${ENCRYPTION_KEY:-changeme-32-char-encryption-key}
+    ports:
+      - "5601:5601"
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+    networks:
+      - elk-network
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:5601/api/status || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 120s
+
+  apm-server:
+    image: docker.elastic.co/apm/apm-server:8.11.0
+    container_name: apm-server
+    volumes:
+      - ./infrastructure/elk/apm-server/config/apm-server.yml:/usr/share/apm-server/apm-server.yml:ro
+    ports:
+      - "8200:8200"  # APM Server API
+      - "4317:4317"  # OTLP/gRPC
+      - "4318:4318"  # OTLP/HTTP
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+      kibana:
+        condition: service_healthy
+    networks:
+      - elk-network
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:8200/ || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+
+  user-service:
+    image: eclipse-temurin:21-jdk
+    container_name: user-service
+    working_dir: /app
+    volumes:
+      - ./user:/app
+      - user_service_data:/data
+    ports:
+      - "8081:8081"
+    environment:
+      - SERVER_PORT=8081
+      - DB_PATH=/data/user_service.db
+      - LOGSTASH_HOST=logstash
+      - LOGSTASH_PORT=5000
+      - OTEL_EXPORTER_OTLP_ENDPOINT=http://apm-server:8200
+    command: sh -c "chmod +x ./mvnw && ./mvnw spring-boot:run"
+    networks:
+      - elk-network
+    depends_on:
+      - logstash
+      - apm-server
+
+  order-service:
+    image: eclipse-temurin:21-jdk
+    container_name: order-service
+    working_dir: /app
+    volumes:
+      - ./order:/app
+      - order_service_data:/data
+    ports:
+      - "8083:8083"
+    environment:
+      - SERVER_PORT=8083
+      - DB_PATH=/data/order_service.db
+      - LOGSTASH_HOST=logstash
+      - LOGSTASH_PORT=5000
+      - OTEL_EXPORTER_OTLP_ENDPOINT=http://apm-server:8200
+      - USER_SERVICE_URL=http://user-service:8081/user-service
+    command: sh -c "chmod +x ./mvnw && ./mvnw spring-boot:run"
+    networks:
+      - elk-network
+    depends_on:
+      - logstash
+      - apm-server
+      - user-service
+
+volumes:
+  elasticsearch_data:
+    driver: local
+  user_service_data:
+    driver: local
+  order_service_data:
+    driver: local
+
+networks:
+  elk-network:
+    driver: bridge
+
